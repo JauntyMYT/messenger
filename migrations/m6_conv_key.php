@@ -115,9 +115,11 @@ class m6_conv_key extends \phpbb\db\migration\migration
 
 	/**
 	 * Earlier versions could create two direct conversations for the same pair when
-	 * two requests raced. Fold each extra one into the oldest.
+	 * two requests raced. Fold each extra one into the oldest, a batch of pairs per
+	 * call so boards with many duplicates don't time out. Returns a non-null value to
+	 * be called again, or null when no duplicates remain.
 	 */
-	public function merge_duplicate_conversations()
+	public function merge_duplicate_conversations($progress = null)
 	{
 		$conv_table = $this->table_prefix . 'jauntym_conversations';
 
@@ -125,13 +127,18 @@ class m6_conv_key extends \phpbb\db\migration\migration
 			WHERE conv_type = 0
 			GROUP BY conv_key
 			HAVING COUNT(conv_id) > 1';
-		$result = $this->db->sql_query($sql);
+		$result = $this->db->sql_query_limit($sql, 25);
 		$keys = [];
 		while ($row = $this->db->sql_fetchrow($result))
 		{
 			$keys[] = $row['conv_key'];
 		}
 		$this->db->sql_freeresult($result);
+
+		if (empty($keys))
+		{
+			return null;
+		}
 
 		foreach ($keys as $key)
 		{
@@ -152,6 +159,9 @@ class m6_conv_key extends \phpbb\db\migration\migration
 				$this->merge_conversation($keep, $dup);
 			}
 		}
+
+		// Merged pairs no longer appear in the query, so the next call starts on new ones.
+		return (int) $progress + count($keys);
 	}
 
 	protected function merge_conversation($keep, $dup)

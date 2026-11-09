@@ -4,6 +4,33 @@ All notable changes to JauntyM Messenger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.8
+
+### Fixed
+- An open conversation now updates by message id instead of comparing message counts.
+  Previously, once a conversation held 30 or more messages, new messages from the other
+  member never appeared in the open thread while the page still marked them read, so the
+  sender saw "Seen" for a message the recipient had not seen. The refresh now appends new
+  messages, replaces messages the other member deleted with the placeholder, and keeps
+  older messages the member has loaded.
+- The conversation is marked read only after new messages are on screen, and only up to
+  the newest message shown (`read` takes an `upto` message id). A message arriving in the
+  meantime stays unread, and the read position never moves backwards.
+- Usernames containing `&`, `<`, `>` or `"` are no longer shown HTML-escaped
+  ("Tom &amp; Jerry"), and avatar initials skip words that don't start with a letter or
+  digit, in any script.
+- The maximum message length counts the characters typed, as the text box does, rather
+  than their HTML-escaped length.
+- The floating dock's member search uses the ACP "Minimum search characters" setting
+  instead of a fixed 2.
+- When a member is deleted, their conversations, the messages in them and any blocks
+  involving them are removed. Conversations whose other member no longer exists no longer
+  count towards the unread badge.
+- The 1.3.7 upgrade step that merges duplicate conversations now works in batches, so it
+  cannot time out on boards with many duplicates.
+- Deleting a message updates that one line instead of reloading the thread, and the
+  thread's buttons no longer collect duplicate click handlers.
+
 ## 1.3.7
 
 ### Privacy

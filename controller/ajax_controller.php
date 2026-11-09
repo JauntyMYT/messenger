@@ -40,7 +40,7 @@ class ajax_controller
 
 	const PAGE_SIZE   = 30;
 	const TYPING_WINDOW = 8;
-	const VERSION = '1.3.7';
+	const VERSION = '1.3.8';
 
 	/**
 	 * Actions that write to the database. Each one must arrive as a POST carrying a
@@ -228,7 +228,7 @@ class ajax_controller
 			$out[] = [
 				'conv_id'      => $conv_id,
 				'user_id'      => $pid,
-				'name'         => $u['username'],
+				'name'         => $this->plain_name($u['username']),
 				'avatar'       => function_exists('phpbb_get_user_avatar') ? phpbb_get_user_avatar($u) : '',
 				'online'       => $presence['online'],
 				'snippet'      => $last['text'],
@@ -330,7 +330,9 @@ class ajax_controller
 		{
 			return $this->error('JAUNTYM_M_ERR_EMPTY', 400);
 		}
-		if (utf8_strlen($text) > (int) $this->config['jauntym_msgr_maxlen'])
+		// The request service HTML-escapes input; count the characters the member typed,
+		// as the textarea's maxlength does.
+		if (utf8_strlen(html_entity_decode($text, ENT_COMPAT, 'UTF-8')) > (int) $this->config['jauntym_msgr_maxlen'])
 		{
 			return $this->error('JAUNTYM_M_ERR_TOOLONG', 400);
 		}
@@ -500,7 +502,7 @@ class ajax_controller
 		{
 			$users[] = [
 				'user_id' => (int) $row['user_id'],
-				'name'    => $row['username'],
+				'name'    => $this->plain_name($row['username']),
 				'avatar'  => function_exists('phpbb_get_user_avatar') ? phpbb_get_user_avatar($row) : '',
 			];
 		}
@@ -545,7 +547,9 @@ class ajax_controller
 			return $this->error('JAUNTYM_M_ERR_NOT_MEMBER', 403);
 		}
 
-		$this->mark_read($conv_id);
+		// The client sends the newest message it has put on screen, so a message that
+		// arrives between rendering and this request is not marked read unseen.
+		$this->mark_read($conv_id, $this->request->variable('upto', 0));
 
 		return new JsonResponse(['ok' => true]);
 	}
@@ -578,7 +582,10 @@ class ajax_controller
 			WHERE msg_id = ' . (int) $msg_id;
 		$this->db->sql_query($sql);
 
-		return new JsonResponse(['ok' => true]);
+		// Return the placeholder so the client can update that one line in place.
+		$render = $this->render_text(['msg_deleted' => 1]);
+
+		return new JsonResponse(['ok' => true, 'msg_id' => (int) $msg_id, 'html' => $render['html']]);
 	}
 
 	protected function block($on)
@@ -665,17 +672,41 @@ class ajax_controller
 		return $row ?: null;
 	}
 
-	protected function mark_read($conv_id)
+	/**
+	 * Marks the conversation read up to message $upto (or the newest message when 0).
+	 * The read position never moves backwards, and the unread count is recomputed
+	 * from the other member's messages after it.
+	 */
+	protected function mark_read($conv_id, $upto = 0)
 	{
 		$conv_id = (int) $conv_id;
+		$upto    = (int) $upto;
 
 		$sql = 'SELECT MAX(msg_id) AS m FROM ' . $this->msg_table . ' WHERE conv_id = ' . (int) $conv_id;
 		$result = $this->db->sql_query($sql);
 		$max = (int) $this->db->sql_fetchfield('m');
 		$this->db->sql_freeresult($result);
 
+		$sql = 'SELECT cu_last_read_id FROM ' . $this->cu_table . '
+			WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
+		$result = $this->db->sql_query($sql);
+		$current = (int) $this->db->sql_fetchfield('cu_last_read_id');
+		$this->db->sql_freeresult($result);
+
+		$read_id = ($upto > 0) ? min($upto, $max) : $max;
+		$read_id = max($read_id, $current);
+
+		$sql = 'SELECT COUNT(msg_id) AS n FROM ' . $this->msg_table . '
+			WHERE conv_id = ' . (int) $conv_id . '
+				AND msg_id > ' . (int) $read_id . '
+				AND author_id <> ' . (int) $this->uid;
+		$result = $this->db->sql_query($sql);
+		$unread = (int) $this->db->sql_fetchfield('n');
+		$this->db->sql_freeresult($result);
+
 		$sql = 'UPDATE ' . $this->cu_table . '
-			SET cu_last_read_id = ' . (int) $max . ', cu_last_read_time = ' . (int) time() . ', cu_unread = 0
+			SET cu_unread = ' . (int) $unread . ($read_id > $current ? ',
+				cu_last_read_id = ' . (int) $read_id . ', cu_last_read_time = ' . (int) time() : '') . '
 			WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
 		$this->db->sql_query($sql);
 	}
@@ -744,7 +775,7 @@ class ajax_controller
 
 		return [
 			'user_id'   => (int) $pid,
-			'name'      => $u['username'],
+			'name'      => $this->plain_name($u['username']),
 			'avatar'    => function_exists('phpbb_get_user_avatar') ? phpbb_get_user_avatar($u) : '',
 			'online'    => $presence['online'],
 			'last_seen' => $presence['last_seen'],
@@ -1041,6 +1072,15 @@ class ajax_controller
 			'html'    => generate_text_for_display($row['msg_text'], $row['bbcode_uid'], $row['bbcode_bitfield'], (int) $row['bbcode_options'], true),
 			'deleted' => false,
 		];
+	}
+
+	/**
+	 * phpBB stores usernames HTML-escaped; the scripts escape what they display, so
+	 * hand them the plain name ("Tom & Jerry", not "Tom &amp; Jerry").
+	 */
+	protected function plain_name($name)
+	{
+		return html_entity_decode($name, ENT_COMPAT, 'UTF-8');
 	}
 
 	protected function error($lang_key, $status = 400)

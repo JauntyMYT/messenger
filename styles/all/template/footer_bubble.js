@@ -7,6 +7,7 @@
 	var SID=dock.getAttribute('data-sid')||'', TOKEN=dock.getAttribute('data-token')||'';
 	var PAGE=dock.getAttribute('data-page')||'#', POLL=parseInt(dock.getAttribute('data-poll'),10)||15000;
 	var ME=parseInt(dock.getAttribute('data-me'),10)||0, CANDM=dock.getAttribute('data-candm')==='1';
+	var MINSEARCH=parseInt(dock.getAttribute('data-minsearch'),10)||2;
 
 	function lng(k){return dock.getAttribute('data-l-'+k)||'';}
 	var LNONE=lng('none'), LOPEN=lng('openfull'), LRECIP=lng('recipient'), LDM=lng('dm'), LYOU=lng('you'), LMAX=lng('max');
@@ -22,7 +23,9 @@
 	var open=false, view='list', convId=0, timer=null;
 
 	function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':s);return d.innerHTML;}
-	function initials(n){n=(n||'?').trim();var p=n.split(/\s+/);return ((p[0]?p[0][0]:'?')+(p[1]?p[1][0]:'')).toUpperCase();}
+	/* first letters of the first two words that start with a letter or digit ("Tom & Jerry" -> "TJ") */
+	var WORDCHAR;try{WORDCHAR=new RegExp('^[\\p{L}\\p{N}]','u');}catch(e){WORDCHAR=/^[0-9A-Za-z\u00C0-\uFFFF]/;}
+	function initials(n){var p=(n||'').trim().split(/\s+/).filter(function(w){return WORDCHAR.test(w);});if(!p.length){p=[(n||'?').trim()||'?'];}return (p[0].charAt(0)+(p[1]?p[1].charAt(0):'')).toUpperCase();}
 	function av(html,name){
 		if(html&&html.indexOf('<img')!==-1){return '<span class="jauntymbd-av">'+html+'</span>';}
 		var h=0;for(var i=0;i<(name||'').length;i++){h=(h+name.charCodeAt(i)*7)%360;}
@@ -95,7 +98,9 @@
 				showList();
 			});
 			/* 'messages' is read-only: mark unread messages read once they are on screen */
-			if(res.unread>0&&document.visibilityState!=='hidden'){api('read',{conv_id:id});}
+			if(res.unread>0&&res.messages.length&&document.visibilityState!=='hidden'){
+				api('read',{conv_id:id,upto:res.messages[res.messages.length-1].msg_id});
+			}
 		});
 	}
 
@@ -168,7 +173,7 @@
 		userq.addEventListener('input',function(){
 			clearTimeout(t);var v=this.value;
 			t=setTimeout(function(){
-				if(v&&v.trim().length>=2){searchUsers(v);}
+				if(v&&v.trim().length>=MINSEARCH){searchUsers(v);}
 				else if(view==='search'){showList();}
 			},220);
 		});

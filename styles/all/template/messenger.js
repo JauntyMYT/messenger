@@ -34,7 +34,9 @@
 	var lastTypingPing = 0;
 
 	function esc(s){ var d=document.createElement('div'); d.textContent=(s==null?'':s); return d.innerHTML; }
-	function initials(name){ name=(name||'?').trim(); var p=name.split(/\s+/); return ((p[0]?p[0][0]:'?')+(p[1]?p[1][0]:'')).toUpperCase(); }
+	/* first letters of the first two words that start with a letter or digit ("Tom & Jerry" -> "TJ") */
+	var WORDCHAR; try { WORDCHAR=new RegExp('^[\\p{L}\\p{N}]','u'); } catch(e) { WORDCHAR=/^[0-9A-Za-z\u00C0-\uFFFF]/; }
+	function initials(name){ var p=(name||'').trim().split(/\s+/).filter(function(w){ return WORDCHAR.test(w); }); if(!p.length){ p=[(name||'?').trim()||'?']; } return (p[0].charAt(0)+(p[1]?p[1].charAt(0):'')).toUpperCase(); }
 	function avatar(html, name, small){
 		var cls='jauntym-av'+(small?' s':'');
 		if (html && html.indexOf('<img')!==-1){ return '<span class="'+cls+'">'+html+'</span>'; }
@@ -107,10 +109,12 @@
 		});
 	}
 
-	/* 'messages' is read-only: once unread messages are on screen, mark them read with a POST */
+	/* 'messages' is read-only. Once unread messages are on screen, mark them read with a POST,
+	   only up to the newest message shown, so anything arriving meanwhile stays unread. */
 	function markRead(res){
-		if(!res || !(res.unread>0) || document.visibilityState==='hidden'){ return; }
-		api('read',{conv_id:res.conv_id}).then(function(){ loadConversations(); });
+		if(!res || !(res.unread>0) || !res.messages.length || document.visibilityState==='hidden'){ return; }
+		var upto=res.messages[res.messages.length-1].msg_id;
+		api('read',{conv_id:res.conv_id,upto:upto}).then(function(){ loadConversations(); });
 	}
 
 	function renderHead(p){
@@ -159,19 +163,41 @@
 		var del=(m.mine && !m.deleted)?'<button type="button" class="jauntym-del" data-del="'+m.msg_id+'" title="'+esc(LANG.del)+'"><i class="icon fa-trash-o" aria-hidden="true"></i></button>':'';
 		return '<div class="jauntym-line '+(m.mine?'me':'them')+'" data-mid="'+m.msg_id+'">'+del+'<div class="jauntym-bub">'+m.html+'</div></div>';
 	}
-	function bindThread(){
-		var dels=threadEl.querySelectorAll('.jauntym-del');
-		for(var i=0;i<dels.length;i++){ dels[i].addEventListener('click', function(){ delMessage(parseInt(this.getAttribute('data-del'),10)); }); }
-		var older=threadEl.querySelector('#jauntym-older'); if(older){ older.addEventListener('click', function(){ fetchMessages(current.oldest,false); }); }
-	}
+	/* one delegated handler, so lines added or replaced later need no binding */
+	threadEl.addEventListener('click', function(e){
+		var t=e.target;
+		var del=t.closest ? t.closest('.jauntym-del') : null;
+		if(del){ delMessage(parseInt(del.getAttribute('data-del'),10)); return; }
+		if(t.closest && t.closest('#jauntym-older')){ fetchMessages(current.oldest,false); }
+	});
 	function renderThread(messages, hasMore, scrollBottom){
 		var html=hasMore?'<button type="button" class="jauntym-loadmore" id="jauntym-older">'+esc(LANG.older)+'</button>':'';
 		if(!messages.length){ html+='<div class="jauntym-empty" style="height:auto">'+esc(LANG.empty)+'</div>'; }
 		for(var i=0;i<messages.length;i++){ html+=bubbleHtml(messages[i]); }
 		threadEl.innerHTML=html;
 		if(messages.length){ current.oldest=messages[0].msg_id; }
-		bindThread(); applyReceipt();
+		applyReceipt();
 		if(scrollBottom){ threadEl.scrollTop=threadEl.scrollHeight; }
+	}
+
+	/* Bring the open thread up to date by message id: append new messages, swap in the
+	   placeholder for deleted ones, and keep any older history the member has loaded. */
+	function mergeLatest(res, atBottom){
+		var msgs=res.messages||[];
+		var lines=threadEl.querySelectorAll('.jauntym-line');
+		var lastId=lines.length ? parseInt(lines[lines.length-1].getAttribute('data-mid'),10) : 0;
+		if(!msgs.length){ return; }
+		/* nothing shown yet, or more new messages arrived than one page holds (a gap) */
+		if(!lines.length || (res.has_more && msgs[0].msg_id>lastId)){ renderThread(msgs,res.has_more,atBottom); return; }
+		var added=false;
+		for(var i=0;i<msgs.length;i++){
+			var m=msgs[i];
+			var el=threadEl.querySelector('.jauntym-line[data-mid="'+m.msg_id+'"]');
+			if(el){ if(m.deleted && !el.querySelector('.jauntym-deleted')){ el.outerHTML=bubbleHtml(m); } }
+			else if(m.msg_id>lastId){ threadEl.insertAdjacentHTML('beforeend',bubbleHtml(m)); added=true; }
+		}
+		applyReceipt();
+		if(added && atBottom){ threadEl.scrollTop=threadEl.scrollHeight; }
 	}
 	function prependMessages(messages, hasMore){
 		var keepH=threadEl.scrollHeight, keepT=threadEl.scrollTop;
@@ -180,14 +206,15 @@
 		for(var i=0;i<messages.length;i++){ frag+=bubbleHtml(messages[i]); }
 		threadEl.insertAdjacentHTML('afterbegin',frag);
 		if(messages.length){ current.oldest=messages[0].msg_id; }
-		bindThread();
 		threadEl.scrollTop=threadEl.scrollHeight-keepH+keepT;
 	}
 	function delMessage(mid){
 		if(!confirm(LANG.cdel)){ return; }
 		api('delete_message',{msg_id:mid}).then(function(res){
 			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
-			fetchMessages(0,false); loadConversations();
+			var el=threadEl.querySelector('.jauntym-line[data-mid="'+res.msg_id+'"]');
+			if(el){ el.outerHTML=bubbleHtml({msg_id:res.msg_id,mine:true,deleted:true,html:res.html}); applyReceipt(); }
+			loadConversations();
 		});
 	}
 	function applyReceipt(){
@@ -212,8 +239,9 @@
 			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
 			inputEl.value=''; autoGrow();
 			if(!current.convId){ current.convId=res.conv_id; current.pendingUser=0; }
+			var empty=threadEl.querySelector('.jauntym-empty'); if(empty){ empty.remove(); }
 			threadEl.insertAdjacentHTML('beforeend',bubbleHtml(res.message));
-			bindThread(); current.lastReadId=0; applyReceipt();
+			current.lastReadId=0; applyReceipt();
 			threadEl.scrollTop=threadEl.scrollHeight; loadConversations();
 		});
 	}
@@ -266,10 +294,9 @@
 				if(!res||!res.ok){ return; }
 				current.lastReadId=res.partner_read_id||0; current.readTime=res.partner_read_time||''; current.typing=!!res.partner_typing;
 				renderHead(res.partner);
+				if(res.conv_id!==current.convId){ return; }
 				var atBottom=(threadEl.scrollHeight-threadEl.scrollTop-threadEl.clientHeight)<60;
-				var existing=threadEl.querySelectorAll('.jauntym-line').length;
-				if(res.messages.length!==existing){ renderThread(res.messages,res.has_more,atBottom); }
-				else { applyReceipt(); }
+				mergeLatest(res,atBottom);
 				markRead(res);
 			});
 		}
