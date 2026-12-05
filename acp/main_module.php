@@ -35,12 +35,13 @@ class main_module
 				trigger_error($user->lang('FORM_INVALID') . adm_back_link($this->u_action), E_USER_WARNING);
 			}
 
-			$config->set('jauntym_msgr_poll',      max(5, $request->variable('jauntym_msgr_poll', 15)));
-			$config->set('jauntym_msgr_maxlen',    max(1, $request->variable('jauntym_msgr_maxlen', 5000)));
-			$config->set('jauntym_msgr_minsearch', max(1, $request->variable('jauntym_msgr_minsearch', 2)));
-			$config->set('jauntym_msgr_bbcode',    $request->variable('jauntym_msgr_bbcode', 0));
-			$config->set('jauntym_msgr_smilies',   $request->variable('jauntym_msgr_smilies', 0));
-			$config->set('jauntym_msgr_typing',    $request->variable('jauntym_msgr_typing', 0));
+			// The same limits as the form fields, enforced here as well.
+			$config->set('jauntym_msgr_poll',      min(120, max(5, $request->variable('jauntym_msgr_poll', 15))));
+			$config->set('jauntym_msgr_maxlen',    min(60000, max(1, $request->variable('jauntym_msgr_maxlen', 5000))));
+			$config->set('jauntym_msgr_minsearch', min(10, max(1, $request->variable('jauntym_msgr_minsearch', 2))));
+			$config->set('jauntym_msgr_bbcode',    $request->variable('jauntym_msgr_bbcode', 0) ? 1 : 0);
+			$config->set('jauntym_msgr_smilies',   $request->variable('jauntym_msgr_smilies', 0) ? 1 : 0);
+			$config->set('jauntym_msgr_typing',    $request->variable('jauntym_msgr_typing', 0) ? 1 : 0);
 
 			trigger_error($user->lang('ACP_JAUNTYM_SETTINGS_SAVED') . adm_back_link($this->u_action));
 		}

@@ -21,8 +21,12 @@
 	var fabBadge=document.getElementById('jauntymfab-badge');
 
 	var open=false, view='list', convId=0, timer=null;
+	/* shown: the conversation whose thread is on screen; the others guard against answers that
+	   arrive late or out of order, and against sending one message twice */
+	var shown=0, threadSeq=0, searchSeq=0, sending=false;
 
-	function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':s);return d.innerHTML;}
+	/* safe in element content and in quoted attributes */
+	function esc(s){var d=document.createElement('div');d.textContent=(s==null?'':s);return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 	/* first letters of the first two words that start with a letter or digit ("Tom & Jerry" -> "TJ") */
 	var WORDCHAR;try{WORDCHAR=new RegExp('^[\\p{L}\\p{N}]','u');}catch(e){WORDCHAR=/^[0-9A-Za-z\u00C0-\uFFFF]/;}
 	function initials(n){var p=(n||'').trim().split(/\s+/).filter(function(w){return WORDCHAR.test(w);});if(!p.length){p=[(n||'?').trim()||'?'];}return (p[0].charAt(0)+(p[1]?p[1].charAt(0):'')).toUpperCase();}
@@ -52,7 +56,7 @@
 	}
 
 	function showList(){
-		view='list';convId=0;
+		view='list';convId=0;shown=0;
 		if(compose){compose.style.display='none';}
 		if(newRow){newRow.style.display='';}
 		api('conversations').then(function(res){
@@ -78,12 +82,16 @@
 	function showThread(id){
 		view='thread';convId=id;
 		if(newRow){newRow.style.display='none';}
+		var seq=++threadSeq;
 		api('messages',{conv_id:id}).then(function(res){
-			if(!res||!res.ok||view!=='thread'||convId!==id){return;}
+			if(!res||!res.ok||view!=='thread'||convId!==id||seq!==threadSeq){return;}
+			/* a refresh of the thread already on screen keeps the member's place unless they are at the end */
+			var old=body.querySelector('.jauntymbd-thread');
+			var stay=(shown===id&&old&&(body.scrollHeight-body.scrollTop-body.clientHeight)>40)?body.scrollTop:-1;
 			var p=res.partner||{};
 			var html='<div class="jauntymbd-back" id="jauntymbd-back"><i class="icon fa-chevron-left" aria-hidden="true"></i>'
 				+av(p.avatar,p.name)+'<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(p.name||'')+'</span>'
-				+'<a href="'+PAGE+(PAGE.indexOf('?')===-1?'?':'&')+'c='+id+'" style="margin-left:auto;font-size:11px;color:#534AB7;text-decoration:none;font-weight:600">'+esc(LOPEN)+'</a></div>'
+				+'<a href="'+esc(PAGE+(PAGE.indexOf('?')===-1?'?':'&')+'c='+id)+'" style="margin-left:auto;font-size:11px;color:#534AB7;text-decoration:none;font-weight:600">'+esc(LOPEN)+'</a></div>'
 				+'<div class="jauntymbd-thread">';
 			for(var i=0;i<res.messages.length;i++){
 				var m=res.messages[i];
@@ -91,7 +99,8 @@
 			}
 			html+='</div>';
 			body.innerHTML=html;
-			body.scrollTop=body.scrollHeight;
+			body.scrollTop=(stay>=0)?stay:body.scrollHeight;
+			shown=id;
 			if(compose&&CANDM){compose.style.display='flex';}
 			document.getElementById('jauntymbd-back').addEventListener('click',function(e){
 				if(e.target.tagName==='A'){return;}
@@ -106,22 +115,26 @@
 
 	function send(){
 		if(!input){return;}
-		var t=input.value.replace(/\s+$/,'');
-		if(!t||!convId){return;}
-		sendBtn.disabled=true;
-		api('send',{text:t,conv_id:convId}).then(function(res){
-			sendBtn.disabled=false;
+		var t=input.value.replace(/\s+$/,''), id=convId;
+		/* one message at a time: Enter pressed twice must not send it twice */
+		if(sending||!t||!id){return;}
+		sending=true;sendBtn.disabled=true;
+		api('send',{text:t,conv_id:id}).then(function(res){
+			sending=false;sendBtn.disabled=false;
 			if(!res||!res.ok){if(res&&res.error){alert(res.error);}return;}
-			input.value='';
-			showThread(convId);
+			/* remove what was sent, keeping anything typed after it */
+			input.value=(input.value.indexOf(t)===0)?input.value.slice(t.length).replace(/^\s+/,''):'';
+			/* redraw only if that conversation is still the one on screen */
+			if(view==='thread'&&convId===id){shown=0;showThread(id);}
 		});
 	}
 
 	function searchUsers(q){
-		view='search';
+		view='search';shown=0;
 		if(compose){compose.style.display='none';}
+		var seq=++searchSeq;
 		api('search_users',{q:q}).then(function(res){
-			if(!res||!res.ok||view!=='search'){return;}
+			if(!res||!res.ok||view!=='search'||seq!==searchSeq){return;}
 			var html='';
 			for(var i=0;i<res.users.length;i++){
 				var u=res.users[i];

@@ -40,7 +40,7 @@ class ajax_controller
 
 	const PAGE_SIZE   = 30;
 	const TYPING_WINDOW = 8;
-	const VERSION = '1.3.8';
+	const VERSION = '1.3.9';
 
 	/**
 	 * Actions that write to the database. Each one must arrive as a POST carrying a
@@ -229,7 +229,7 @@ class ajax_controller
 				'conv_id'      => $conv_id,
 				'user_id'      => $pid,
 				'name'         => $this->plain_name($u['username']),
-				'avatar'       => function_exists('phpbb_get_user_avatar') ? phpbb_get_user_avatar($u) : '',
+				'avatar'       => $this->avatar($u),
 				'online'       => $presence['online'],
 				'snippet'      => $last['text'],
 				'snippet_mine' => $last['mine'],
@@ -249,6 +249,7 @@ class ajax_controller
 	{
 		$conv_id = $this->request->variable('conv_id', 0);
 		$before  = $this->request->variable('before', 0);
+		$from    = $this->request->variable('from', 0);
 
 		$member = $this->member_row($conv_id);
 		if (!$member)
@@ -296,6 +297,25 @@ class ajax_controller
 			];
 		}
 
+		// A page that has older messages on screen ('from' is the oldest one shown) is
+		// also told which of those have been deleted since, as they are not in this answer.
+		$deleted_ids = [];
+		if (!$before && $from > 0 && !empty($rows) && $from < (int) $rows[0]['msg_id'])
+		{
+			$sql = 'SELECT msg_id FROM ' . $this->msg_table . '
+				WHERE conv_id = ' . (int) $conv_id . '
+					AND msg_id >= ' . (int) $from . '
+					AND msg_id < ' . (int) $rows[0]['msg_id'] . '
+					AND msg_deleted > 0';
+			$result = $this->db->sql_query_limit($sql, 500);
+			while ($row = $this->db->sql_fetchrow($result))
+			{
+				$deleted_ids[] = (int) $row['msg_id'];
+			}
+			$this->db->sql_freeresult($result);
+		}
+		$placeholder = $this->render_text(['msg_deleted' => 1]);
+
 		$pid     = $this->partner_id($conv_id);
 		$block   = $this->block_state($pid);
 		$blocked = $block['i_blocked'] || $block['blocked_me'];
@@ -306,6 +326,8 @@ class ajax_controller
 			'conv_id'           => (int) $conv_id,
 			'messages'          => $messages,
 			'has_more'          => $has_more,
+			'deleted_ids'       => $deleted_ids,
+			'deleted_html'      => $placeholder['html'],
 			'unread'            => (int) $member['cu_unread'],
 			'partner'           => $this->build_partner($pid, $block),
 			'partner_read_id'   => $state['read_id'],
@@ -386,6 +408,26 @@ class ajax_controller
 		$stored = $this->store_text($text, $uid, $bitfield, $flags);
 
 		$now = time();
+
+		// The message and the state that depends on it are written together: if any
+		// write fails, phpBB rolls the transaction back and nothing is half-saved.
+		$this->db->sql_transaction('begin');
+
+		// First, in one statement, so that both members' rows are locked in the same
+		// order by every sender: the other member gets one more unread message, and the
+		// conversation is shown again for both. This also makes sends to one conversation
+		// take turns, so its message ids follow the order in which messages become visible.
+		//
+		// Sending does not mark the conversation read for the sender: a message from the
+		// other member may have arrived that their page has not shown yet. The page marks
+		// it read once it is on screen.
+		$sql = 'UPDATE ' . $this->cu_table . '
+			SET cu_unread = CASE WHEN user_id <> ' . (int) $this->uid . ' THEN cu_unread + 1 ELSE cu_unread END,
+				cu_typing_time = CASE WHEN user_id = ' . (int) $this->uid . ' THEN 0 ELSE cu_typing_time END,
+				cu_hidden = 0
+			WHERE conv_id = ' . (int) $conv_id;
+		$this->db->sql_query($sql);
+
 		$sql = 'INSERT INTO ' . $this->msg_table . ' ' . $this->db->sql_build_array('INSERT', [
 			'conv_id'         => (int) $conv_id,
 			'author_id'       => $this->uid,
@@ -398,20 +440,14 @@ class ajax_controller
 		$this->db->sql_query($sql);
 		$msg_id = (int) $this->db->sql_nextid();
 
+		// The pointer only ever moves forward to a newer message.
 		$sql = 'UPDATE ' . $this->conv_table . '
 			SET conv_last_msg_id = ' . (int) $msg_id . ', conv_last_time = ' . (int) $now . '
-			WHERE conv_id = ' . (int) $conv_id;
+			WHERE conv_id = ' . (int) $conv_id . '
+				AND conv_last_msg_id < ' . (int) $msg_id;
 		$this->db->sql_query($sql);
 
-		$sql = 'UPDATE ' . $this->cu_table . '
-			SET cu_unread = cu_unread + 1, cu_hidden = 0
-			WHERE conv_id = ' . (int) $conv_id . ' AND user_id <> ' . (int) $this->uid;
-		$this->db->sql_query($sql);
-
-		$sql = 'UPDATE ' . $this->cu_table . '
-			SET cu_last_read_id = ' . (int) $msg_id . ', cu_last_read_time = ' . (int) $now . ', cu_unread = 0, cu_hidden = 0, cu_typing_time = 0
-			WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
-		$this->db->sql_query($sql);
+		$this->db->sql_transaction('commit');
 
 		return new JsonResponse([
 			'ok'      => true,
@@ -472,15 +508,29 @@ class ajax_controller
 		}
 
 		$raw = trim($this->request->variable('q', '', true));
-		$q = function_exists('utf8_clean_string') ? utf8_clean_string($raw) : strtolower($raw);
-		$len = function_exists('utf8_strlen') ? utf8_strlen($q) : strlen($q);
-		if ($len < max(1, (int) $this->config['jauntym_msgr_minsearch']))
+		// The request service HTML-escapes input; count the characters the member typed.
+		if (utf8_strlen(html_entity_decode($raw, ENT_COMPAT, 'UTF-8')) < max(1, (int) $this->config['jauntym_msgr_minsearch']))
 		{
 			return new JsonResponse(['ok' => true, 'users' => []]);
 		}
 
-		$fold = function_exists('utf8_case_fold_nfc') ? utf8_case_fold_nfc($q) : strtolower($q);
-		$like = $this->db->sql_like_expression($this->db->get_any_char() . $fold . $this->db->get_any_char());
+		$q = utf8_clean_string($raw);
+		if ($q === '')
+		{
+			return new JsonResponse(['ok' => true, 'users' => []]);
+		}
+
+		// Listing members by part of their name is what the memberlist's live search
+		// does, so it needs the same permission. Without it only an exact username
+		// finds a member, as when typing a recipient into a private message.
+		if ($this->auth->acl_gets('u_viewprofile', 'a_user', 'a_useradd', 'a_userdel'))
+		{
+			$match = $this->db->sql_like_expression($this->db->get_any_char() . $q . $this->db->get_any_char());
+		}
+		else
+		{
+			$match = "= '" . $this->db->sql_escape($q) . "'";
+		}
 
 		// Exclude anyone in a block relationship with me (either direction).
 		$blocked_ids = $this->all_block_ids();
@@ -492,7 +542,7 @@ class ajax_controller
 
 		$sql = 'SELECT user_id, username, user_avatar, user_avatar_type, user_avatar_width, user_avatar_height
 			FROM ' . USERS_TABLE . '
-			WHERE username_clean ' . $like . '
+			WHERE username_clean ' . $match . '
 				AND ' . $this->db->sql_in_set('user_type', [USER_NORMAL, USER_FOUNDER]) . $exclude . '
 			ORDER BY username_clean ASC';
 		$result = $this->db->sql_query_limit($sql, 8);
@@ -503,7 +553,7 @@ class ajax_controller
 			$users[] = [
 				'user_id' => (int) $row['user_id'],
 				'name'    => $this->plain_name($row['username']),
-				'avatar'  => function_exists('phpbb_get_user_avatar') ? phpbb_get_user_avatar($row) : '',
+				'avatar'  => $this->avatar($row),
 			];
 		}
 		$this->db->sql_freeresult($result);
@@ -598,7 +648,19 @@ class ajax_controller
 
 		if ($on)
 		{
-			$sql = 'SELECT 1 AS x FROM ' . $this->block_table . '
+			$sql = 'SELECT user_id FROM ' . USERS_TABLE . '
+				WHERE user_id = ' . (int) $target . '
+					AND ' . $this->db->sql_in_set('user_type', [USER_NORMAL, USER_FOUNDER, USER_INACTIVE]);
+			$result = $this->db->sql_query($sql);
+			$found = (int) $this->db->sql_fetchfield('user_id');
+			$this->db->sql_freeresult($result);
+
+			if (!$found)
+			{
+				return $this->error('JAUNTYM_M_ERR_RECIPIENT', 400);
+			}
+
+			$sql = 'SELECT blocker_id FROM ' . $this->block_table . '
 				WHERE blocker_id = ' . (int) $this->uid . ' AND blocked_id = ' . (int) $target;
 			$result = $this->db->sql_query_limit($sql, 1);
 			$exists = (bool) $this->db->sql_fetchrow($result);
@@ -606,12 +668,16 @@ class ajax_controller
 
 			if (!$exists)
 			{
+				// The pair is the table's primary key: if a second request got in first,
+				// the member is blocked all the same.
 				$sql = 'INSERT INTO ' . $this->block_table . ' ' . $this->db->sql_build_array('INSERT', [
 					'blocker_id' => $this->uid,
 					'blocked_id' => (int) $target,
 					'block_time' => time(),
 				]);
+				$this->db->sql_return_on_error(true);
 				$this->db->sql_query($sql);
+				$this->db->sql_return_on_error(false);
 			}
 		}
 		else
@@ -676,6 +742,11 @@ class ajax_controller
 	 * Marks the conversation read up to message $upto (or the newest message when 0).
 	 * The read position never moves backwards, and the unread count is recomputed
 	 * from the other member's messages after it.
+	 *
+	 * The first UPDATE locks the member's row until the commit. A message being sent
+	 * at the same moment increments cu_unread on that row inside its own transaction,
+	 * so it either finished before the count below (and is counted) or waits until
+	 * after the commit (and adds its one): the counter cannot lose a message.
 	 */
 	protected function mark_read($conv_id, $upto = 0)
 	{
@@ -687,14 +758,23 @@ class ajax_controller
 		$max = (int) $this->db->sql_fetchfield('m');
 		$this->db->sql_freeresult($result);
 
-		$sql = 'SELECT cu_last_read_id FROM ' . $this->cu_table . '
-			WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
-		$result = $this->db->sql_query($sql);
-		$current = (int) $this->db->sql_fetchfield('cu_last_read_id');
-		$this->db->sql_freeresult($result);
+		$target = ($upto > 0) ? min($upto, $max) : $max;
+		$mine   = 'conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
 
-		$read_id = ($upto > 0) ? min($upto, $max) : $max;
-		$read_id = max($read_id, $current);
+		$this->db->sql_transaction('begin');
+
+		// The time is set before the id, so both conditions see the stored id whether
+		// the database applies the assignments in order or all at once.
+		$sql = 'UPDATE ' . $this->cu_table . '
+			SET cu_last_read_time = CASE WHEN cu_last_read_id < ' . (int) $target . ' THEN ' . (int) time() . ' ELSE cu_last_read_time END,
+				cu_last_read_id = CASE WHEN cu_last_read_id < ' . (int) $target . ' THEN ' . (int) $target . ' ELSE cu_last_read_id END
+			WHERE ' . $mine;
+		$this->db->sql_query($sql);
+
+		$sql = 'SELECT cu_last_read_id FROM ' . $this->cu_table . ' WHERE ' . $mine;
+		$result = $this->db->sql_query($sql);
+		$read_id = (int) $this->db->sql_fetchfield('cu_last_read_id');
+		$this->db->sql_freeresult($result);
 
 		$sql = 'SELECT COUNT(msg_id) AS n FROM ' . $this->msg_table . '
 			WHERE conv_id = ' . (int) $conv_id . '
@@ -705,10 +785,11 @@ class ajax_controller
 		$this->db->sql_freeresult($result);
 
 		$sql = 'UPDATE ' . $this->cu_table . '
-			SET cu_unread = ' . (int) $unread . ($read_id > $current ? ',
-				cu_last_read_id = ' . (int) $read_id . ', cu_last_read_time = ' . (int) time() : '') . '
-			WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
+			SET cu_unread = ' . (int) $unread . '
+			WHERE ' . $mine;
 		$this->db->sql_query($sql);
+
+		$this->db->sql_transaction('commit');
 	}
 
 	/**
@@ -776,7 +857,7 @@ class ajax_controller
 		return [
 			'user_id'   => (int) $pid,
 			'name'      => $this->plain_name($u['username']),
-			'avatar'    => function_exists('phpbb_get_user_avatar') ? phpbb_get_user_avatar($u) : '',
+			'avatar'    => $this->avatar($u),
 			'online'    => $presence['online'],
 			'last_seen' => $presence['last_seen'],
 			'i_blocked' => $block['i_blocked'],
@@ -1078,6 +1159,17 @@ class ajax_controller
 	 * phpBB stores usernames HTML-escaped; the scripts escape what they display, so
 	 * hand them the plain name ("Tom & Jerry", not "Tom &amp; Jerry").
 	 */
+	protected function avatar(array $row)
+	{
+		// As in core templates, honour the viewer's "Display avatars" preference.
+		if (!$this->user->optionget('viewavatars') || !function_exists('phpbb_get_user_avatar'))
+		{
+			return '';
+		}
+
+		return phpbb_get_user_avatar($row);
+	}
+
 	protected function plain_name($name)
 	{
 		return html_entity_decode($name, ENT_COMPAT, 'UTF-8');

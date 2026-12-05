@@ -29,11 +29,18 @@
 	var inputEl    = document.getElementById('jauntym-input');
 	var sendBtn    = document.getElementById('jauntym-send');
 
-	var current = { convId:0, pendingUser:0, partner:null, oldest:0, lastReadId:0, readTime:'', typing:false };
+	/* newest: the newest message id the server has returned for the open thread (not counting
+	   the member's own sends), used to tell when more new messages arrived than one page holds */
+	var current = { convId:0, pendingUser:0, partner:null, oldest:0, newest:0, lastReadId:0, readTime:'', typing:false };
 	var allConvs = [];
 	var lastTypingPing = 0;
+	/* Answers can arrive out of order. Each kind of request is numbered and only the answer
+	   to the latest one is used. */
+	var listSeq = 0, pollSeq = 0, searchSeq = 0;
+	var sending = false, loadingOlder = false;
 
-	function esc(s){ var d=document.createElement('div'); d.textContent=(s==null?'':s); return d.innerHTML; }
+	/* safe in element content and in quoted attributes */
+	function esc(s){ var d=document.createElement('div'); d.textContent=(s==null?'':s); return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 	/* first letters of the first two words that start with a letter or digit ("Tom & Jerry" -> "TJ") */
 	var WORDCHAR; try { WORDCHAR=new RegExp('^[\\p{L}\\p{N}]','u'); } catch(e) { WORDCHAR=/^[0-9A-Za-z\u00C0-\uFFFF]/; }
 	function initials(name){ var p=(name||'').trim().split(/\s+/).filter(function(w){ return WORDCHAR.test(w); }); if(!p.length){ p=[(name||'?').trim()||'?']; } return (p[0].charAt(0)+(p[1]?p[1].charAt(0):'')).toUpperCase(); }
@@ -61,7 +68,8 @@
 
 	/* conversation list */
 	function loadConversations(){
-		api('conversations').then(function(res){ if(!res||!res.ok){return;} allConvs=res.conversations||[]; renderConvList(filterConvs()); });
+		var seq=++listSeq;
+		api('conversations').then(function(res){ if(!res||!res.ok||seq!==listSeq){return;} allConvs=res.conversations||[]; renderConvList(filterConvs()); });
 	}
 	function filterConvs(){
 		var v=(document.getElementById('jauntym-search-conv').value||'').toLowerCase();
@@ -86,7 +94,7 @@
 
 	/* open thread */
 	function openConversation(convId){
-		current.convId=convId; current.pendingUser=0; current.oldest=0;
+		current.convId=convId; current.pendingUser=0; current.oldest=0; current.newest=0; loadingOlder=false;
 		placeEl.classList.add('jauntym-hidden'); paneEl.classList.remove('jauntym-hidden'); root.classList.add('jauntym-show-thread');
 		threadEl.innerHTML=''; fetchMessages(0,true); highlightActive();
 	}
@@ -98,13 +106,28 @@
 			if(id===current.convId){ nodes[i].classList.remove('jauntym-unread'); var b=nodes[i].querySelector('.jauntym-badge'); if(b){b.remove();} }
 		}
 	}
+	function closePane(){
+		paneEl.classList.add('jauntym-hidden'); placeEl.classList.remove('jauntym-hidden'); root.classList.remove('jauntym-show-thread');
+		current.convId=0; current.partner=null;
+	}
 	function fetchMessages(before, scrollBottom){
-		var params={conv_id:current.convId}; if(before){params.before=before;}
+		var convId=current.convId;
+		var params={conv_id:convId}; if(before){ if(loadingOlder){ return; } loadingOlder=true; params.before=before; }
 		api('messages',params).then(function(res){
-			if(!res||!res.ok){ if(res&&res.error){alert(res.error);} return; }
+			if(before && convId===current.convId){ loadingOlder=false; }
+			/* an answer for a conversation the member has since left is dropped */
+			if(convId!==current.convId){ return; }
+			if(!res||!res.ok){
+				if(res&&res.error){alert(res.error);}
+				/* the conversation could not be opened: go back to the placeholder */
+				if(!before){ closePane(); highlightActive(); }
+				return;
+			}
+			if(res.conv_id!==current.convId){ return; }
 			current.partner=res.partner; current.lastReadId=res.partner_read_id||0; current.readTime=res.partner_read_time||''; current.typing=!!res.partner_typing;
 			renderHead(res.partner);
-			if(before){ prependMessages(res.messages,res.has_more); }
+			/* older messages only fit if the thread still starts where it did when they were asked for */
+			if(before){ if(before===current.oldest){ prependMessages(res.messages,res.has_more); } }
 			else { renderThread(res.messages,res.has_more,scrollBottom); markRead(res); }
 		});
 	}
@@ -118,6 +141,8 @@
 	}
 
 	function renderHead(p){
+		/* the header is redrawn on every refresh: an options menu the member has open stays open */
+		var menuOpen=!!headEl.querySelector('.jauntym-menu');
 		if(!p){ headEl.innerHTML=''; return; }
 		var sub;
 		if(current.typing){ sub='<span class="jauntym-hsub typing">'+esc(LANG.typing)+'</span>'; }
@@ -127,11 +152,15 @@
 			+'<div style="flex:1;min-width:0"><div class="jauntym-hname">'+esc(p.name)+'</div>'+sub+'</div>'
 			+'<button type="button" class="jauntym-kebab" id="jauntym-kebab" aria-label="'+esc(LANG.menu)+'"><i class="icon fa-ellipsis-v" aria-hidden="true"></i></button>';
 		var kb=document.getElementById('jauntym-kebab'); if(kb){ kb.addEventListener('click', toggleMenu); }
+		if(menuOpen){ openMenu(); }
 	}
 
 	function toggleMenu(e){
 		e.stopPropagation();
 		var ex=headEl.querySelector('.jauntym-menu'); if(ex){ ex.remove(); return; }
+		openMenu();
+	}
+	function openMenu(){
 		var p=current.partner; if(!p){ return; }
 		var menu=document.createElement('div'); menu.className='jauntym-menu';
 		var blockLabel=p.i_blocked?LANG.unblock:LANG.block;
@@ -144,10 +173,13 @@
 	document.addEventListener('click', function(){ var m=headEl.querySelector('.jauntym-menu'); if(m){ m.remove(); } });
 
 	function hideConv(){
-		if(!current.convId){return;}
-		api('hide',{conv_id:current.convId}).then(function(){
-			paneEl.classList.add('jauntym-hidden'); placeEl.classList.remove('jauntym-hidden'); root.classList.remove('jauntym-show-thread');
-			current.convId=0; loadConversations();
+		var convId=current.convId;
+		if(!convId){return;}
+		api('hide',{conv_id:convId}).then(function(res){
+			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
+			/* only close the pane if that conversation is still the one on screen */
+			if(current.convId===convId){ closePane(); }
+			loadConversations();
 		});
 	}
 	function toggleBlock(p){
@@ -155,7 +187,8 @@
 		if(act==='block' && !confirm(LANG.cblock)){ return; }
 		api(act,{user_id:p.user_id}).then(function(res){
 			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
-			current.partner.i_blocked=res.blocked; var m=headEl.querySelector('.jauntym-menu'); if(m){m.remove();}
+			p.i_blocked=res.blocked;
+			if(current.partner && current.partner.user_id===p.user_id){ current.partner.i_blocked=res.blocked; } var m=headEl.querySelector('.jauntym-menu'); if(m){m.remove();}
 		});
 	}
 
@@ -175,26 +208,64 @@
 		if(!messages.length){ html+='<div class="jauntym-empty" style="height:auto">'+esc(LANG.empty)+'</div>'; }
 		for(var i=0;i<messages.length;i++){ html+=bubbleHtml(messages[i]); }
 		threadEl.innerHTML=html;
-		if(messages.length){ current.oldest=messages[0].msg_id; }
+		if(messages.length){ current.oldest=messages[0].msg_id; current.newest=Math.max(current.newest,messages[messages.length-1].msg_id); }
 		applyReceipt();
 		if(scrollBottom){ threadEl.scrollTop=threadEl.scrollHeight; }
 	}
 
-	/* Bring the open thread up to date by message id: append new messages, swap in the
-	   placeholder for deleted ones, and keep any older history the member has loaded. */
+	function lineId(el){ return parseInt(el.getAttribute('data-mid'),10); }
+	/* Put a message at its place by id. Returns false if it is already on screen. The member's
+	   own message is drawn as soon as it is sent, so a message from the other member that the
+	   page has not fetched yet can belong before it. */
+	function insertLine(m){
+		if(threadEl.querySelector('.jauntym-line[data-mid="'+m.msg_id+'"]')){ return false; }
+		var lines=threadEl.querySelectorAll('.jauntym-line');
+		for(var j=0;j<lines.length;j++){
+			if(lineId(lines[j])>m.msg_id){ lines[j].insertAdjacentHTML('beforebegin',bubbleHtml(m)); return true; }
+		}
+		threadEl.insertAdjacentHTML('beforeend',bubbleHtml(m));
+		return true;
+	}
+
+	/* Bring the open thread up to date by message id: add every returned message that is not
+	   on screen yet at its place, swap in the placeholder for deleted ones, and keep any older
+	   history the member has loaded. */
 	function mergeLatest(res, atBottom){
 		var msgs=res.messages||[];
-		var lines=threadEl.querySelectorAll('.jauntym-line');
-		var lastId=lines.length ? parseInt(lines[lines.length-1].getAttribute('data-mid'),10) : 0;
 		if(!msgs.length){ return; }
-		/* nothing shown yet, or more new messages arrived than one page holds (a gap) */
-		if(!lines.length || (res.has_more && msgs[0].msg_id>lastId)){ renderThread(msgs,res.has_more,atBottom); return; }
+		var lines=threadEl.querySelectorAll('.jauntym-line');
+		var newestRes=msgs[msgs.length-1].msg_id;
+		/* nothing shown yet, or more new messages arrived than one page holds (a gap): redraw
+		   the newest page, keeping the member's own messages sent after this answer was made */
+		if(!lines.length || (res.has_more && msgs[0].msg_id>current.newest)){
+			var tail=[];
+			for(var t=0;t<lines.length;t++){ if(lineId(lines[t])>newestRes){ tail.push(lines[t].outerHTML); } }
+			renderThread(msgs,res.has_more,atBottom);
+			if(tail.length){ threadEl.insertAdjacentHTML('beforeend',tail.join('')); applyReceipt(); if(atBottom){ threadEl.scrollTop=threadEl.scrollHeight; } }
+			return;
+		}
 		var added=false;
 		for(var i=0;i<msgs.length;i++){
 			var m=msgs[i];
 			var el=threadEl.querySelector('.jauntym-line[data-mid="'+m.msg_id+'"]');
 			if(el){ if(m.deleted && !el.querySelector('.jauntym-deleted')){ el.outerHTML=bubbleHtml(m); } }
-			else if(m.msg_id>lastId){ threadEl.insertAdjacentHTML('beforeend',bubbleHtml(m)); added=true; }
+			else if(insertLine(m)){ added=true; }
+		}
+		current.newest=Math.max(current.newest,newestRes);
+		/* older messages on screen that have been deleted since they were loaded */
+		var gone=res.deleted_ids||[];
+		for(var g=0;g<gone.length;g++){
+			var old=threadEl.querySelector('.jauntym-line[data-mid="'+gone[g]+'"]');
+			if(old && !old.querySelector('.jauntym-deleted')){ old.outerHTML=bubbleHtml({msg_id:gone[g],mine:old.classList.contains('me'),deleted:true,html:res.deleted_html}); }
+		}
+		/* If the thread now starts with the first message of this answer (a new conversation in
+		   which both members wrote at once), the answer says whether older messages exist. */
+		var first=threadEl.querySelector('.jauntym-line');
+		if(first && lineId(first)===msgs[0].msg_id){
+			current.oldest=msgs[0].msg_id;
+			var olderBtn=threadEl.querySelector('#jauntym-older');
+			if(res.has_more && !olderBtn){ threadEl.insertAdjacentHTML('afterbegin','<button type="button" class="jauntym-loadmore" id="jauntym-older">'+esc(LANG.older)+'</button>'); }
+			else if(!res.has_more && olderBtn){ olderBtn.remove(); }
 		}
 		applyReceipt();
 		if(added && atBottom){ threadEl.scrollTop=threadEl.scrollHeight; }
@@ -203,7 +274,9 @@
 		var keepH=threadEl.scrollHeight, keepT=threadEl.scrollTop;
 		var older=threadEl.querySelector('#jauntym-older'); if(older){ older.remove(); }
 		var frag=hasMore?'<button type="button" class="jauntym-loadmore" id="jauntym-older">'+esc(LANG.older)+'</button>':'';
-		for(var i=0;i<messages.length;i++){ frag+=bubbleHtml(messages[i]); }
+		for(var i=0;i<messages.length;i++){
+			if(!threadEl.querySelector('.jauntym-line[data-mid="'+messages[i].msg_id+'"]')){ frag+=bubbleHtml(messages[i]); }
+		}
 		threadEl.insertAdjacentHTML('afterbegin',frag);
 		if(messages.length){ current.oldest=messages[0].msg_id; }
 		threadEl.scrollTop=threadEl.scrollHeight-keepH+keepT;
@@ -230,19 +303,27 @@
 	function send(){
 		if(!inputEl){return;}
 		var text=inputEl.value.replace(/\s+$/,'');
-		if(!text || (!current.convId && !current.pendingUser)){ return; }
-		sendBtn.disabled=true;
+		/* one message at a time: Enter pressed twice must not send it twice */
+		if(sending || !text || (!current.convId && !current.pendingUser)){ return; }
+		sending=true; sendBtn.disabled=true;
 		var params={text:text,conv_id:current.convId||0};
+		var sentFrom=current.convId, sentTo=current.pendingUser;
 		if(!current.convId && current.pendingUser){ params.to_user=current.pendingUser; }
 		api('send',params).then(function(res){
-			sendBtn.disabled=false;
+			sending=false; sendBtn.disabled=false;
 			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
-			inputEl.value=''; autoGrow();
+			/* remove what was sent, keeping anything typed after it */
+			inputEl.value=(inputEl.value.indexOf(text)===0) ? inputEl.value.slice(text.length).replace(/^\s+/,'') : '';
+			autoGrow();
+			/* the member opened another conversation while this one was sending */
+			if(current.convId!==sentFrom || current.pendingUser!==sentTo){ loadConversations(); return; }
 			if(!current.convId){ current.convId=res.conv_id; current.pendingUser=0; }
 			var empty=threadEl.querySelector('.jauntym-empty'); if(empty){ empty.remove(); }
-			threadEl.insertAdjacentHTML('beforeend',bubbleHtml(res.message));
-			current.lastReadId=0; applyReceipt();
-			threadEl.scrollTop=threadEl.scrollHeight; loadConversations();
+			insertLine(res.message);
+			applyReceipt();
+			threadEl.scrollTop=threadEl.scrollHeight;
+			/* fetch at once, so a message the other member sent meanwhile appears now */
+			poll();
 		});
 	}
 
@@ -259,16 +340,20 @@
 	function startNew(){
 		current.convId=0; current.pendingUser=0; current.partner=null;
 		placeEl.classList.add('jauntym-hidden'); paneEl.classList.remove('jauntym-hidden'); root.classList.add('jauntym-show-thread');
-		headEl.innerHTML='<input type="text" id="jauntym-userq" placeholder="'+esc(LANG.people)+'" style="flex:1;padding:8px 12px;border:1px solid rgba(0,0,0,.15);border-radius:8px;outline:none;font-size:14px">';
+		var q=document.createElement('input');
+		q.type='text'; q.id='jauntym-userq'; q.placeholder=LANG.people;
+		q.style.cssText='flex:1;padding:8px 12px;border:1px solid rgba(0,0,0,.15);border-radius:8px;outline:none;font-size:14px';
+		headEl.innerHTML=''; headEl.appendChild(q);
 		threadEl.innerHTML='<div id="jauntym-results" style="display:flex;flex-direction:column;gap:2px"></div>';
-		var q=document.getElementById('jauntym-userq'); q.focus();
+		q.focus();
 		var t; q.addEventListener('input', function(){ clearTimeout(t); var v=this.value; t=setTimeout(function(){ searchUsers(v); },220); });
 	}
 	function searchUsers(q){
 		var box=document.getElementById('jauntym-results'); if(!box){ return; }
+		var seq=++searchSeq;
 		if(!q || q.trim().length<MINSEARCH){ box.innerHTML=''; return; }
 		api('search_users',{q:q}).then(function(res){
-			if(!res||!res.ok){ return; }
+			if(!res||!res.ok||seq!==searchSeq){ return; }
 			var html='';
 			for(var i=0;i<res.users.length;i++){ var u=res.users[i];
 				html+='<div class="jauntym-conv" data-uid="'+u.user_id+'" style="border-radius:8px">'+avatar(u.avatar,u.name,true)
@@ -290,11 +375,15 @@
 
 	function poll(){
 		if(current.convId){
-			api('messages',{conv_id:current.convId}).then(function(res){
-				if(!res||!res.ok){ return; }
-				current.lastReadId=res.partner_read_id||0; current.readTime=res.partner_read_time||''; current.typing=!!res.partner_typing;
-				renderHead(res.partner);
+			var seq=++pollSeq;
+			/* 'from' is the oldest message on screen, so the answer can name older ones deleted since */
+			var params={conv_id:current.convId}; if(current.oldest){ params.from=current.oldest; }
+			api('messages',params).then(function(res){
+				if(!res||!res.ok||seq!==pollSeq){ return; }
+				/* the member opened another conversation while this poll was under way */
 				if(res.conv_id!==current.convId){ return; }
+				current.partner=res.partner; current.lastReadId=res.partner_read_id||0; current.readTime=res.partner_read_time||''; current.typing=!!res.partner_typing;
+				renderHead(res.partner);
 				var atBottom=(threadEl.scrollHeight-threadEl.scrollTop-threadEl.clientHeight)<60;
 				mergeLatest(res,atBottom);
 				markRead(res);

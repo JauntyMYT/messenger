@@ -4,6 +4,55 @@ All notable changes to JauntyM Messenger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.9
+
+### Fixed
+- A message from the other member is no longer skipped when the member sends one of their
+  own before the page has refreshed. The open thread now adds every message it has not
+  shown yet at its place by id, instead of only messages newer than the last line, and
+  sending a message refreshes the thread at once.
+- Sending a message no longer marks the conversation read for the sender, so the other
+  member no longer sees "Seen" for a message the sender's page has not displayed. The
+  page marks it read once it is on screen.
+- A slow answer for a conversation the member has already left is ignored, so the header,
+  thread and composer always belong to the conversation on screen. The same applies to a
+  message still sending, a "Hide conversation" still in progress and older messages still
+  loading when another conversation is opened, and to conversation-list, thread and
+  member-search answers that arrive out of order (page and floating dock).
+- Sending a message writes the unread counters, the message and the conversation's
+  last-message pointer in one transaction, and the pointer only moves to a newer message.
+  Sends to one conversation take turns, so message ids follow the order in which messages
+  become visible.
+- Marking a conversation read locks the member's row while it recounts, so a message
+  arriving at the same moment can no longer be lost from the unread counter.
+- In a new conversation where both members write at the same moment, the other member's
+  first message now appears above the member's own instead of being skipped.
+- An older message that the member has loaded and the other member then deletes is
+  replaced with the placeholder on the next refresh, not only messages on the newest page.
+- Pressing Enter twice quickly no longer sends a message twice, and text typed while a
+  message is sending is kept (page and floating dock).
+- "Load older messages" clicked twice no longer loads the same page twice.
+- The options menu stays open when the thread refreshes.
+- Opening a conversation that cannot be opened returns to the placeholder instead of
+  leaving an empty thread.
+- The floating dock keeps the member's scroll position when its thread refreshes, and
+  stays on the conversation list if the member goes back while a message is sending.
+- Text placed in HTML attributes by the scripts is escaped for quotes, and the member
+  search box is created as a DOM element, so translated strings containing quotes cannot
+  break the markup.
+- Blocking requires an existing member, and a block requested twice at the same moment
+  is no longer an error.
+- The minimum search length counts the characters typed rather than their HTML-escaped
+  length.
+- The ACP limits for the refresh interval, message length and search length are enforced
+  when the settings are saved, not only by the form fields.
+
+### Privacy
+- Searching members by part of their name now needs the same permission as the member
+  list ("Can view profiles, memberlist and online list"). Without it, only an exact
+  username finds a member, as when addressing a private message.
+- Avatars follow the member's "Display avatars" preference.
+
 ## 1.3.8
 
 ### Fixed
