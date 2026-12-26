@@ -40,13 +40,15 @@ class ajax_controller
 
 	const PAGE_SIZE   = 30;
 	const TYPING_WINDOW = 8;
-	const VERSION = '1.3.9';
+	const LIST_STEP = 60;
+	const LIST_MAX = 600;
+	const VERSION = '1.3.10';
 
 	/**
 	 * Actions that write to the database. Each one must arrive as a POST carrying a
 	 * valid link hash, so it cannot be triggered by a cross-site request.
 	 */
-	protected static $write_actions = ['send', 'start', 'typing', 'read', 'delete_message', 'block', 'unblock', 'hide'];
+	protected static $write_actions = ['send', 'start', 'typing', 'read', 'delete_message', 'block', 'unblock', 'hide', 'unhide'];
 
 	public function __construct(config $config, driver_interface $db, request_interface $request, user $user, language $language, auth $auth, $table_prefix, $root_path, $php_ext)
 	{
@@ -127,7 +129,8 @@ class ajax_controller
 				case 'delete_message': return $this->delete_message();
 				case 'block':          return $this->block(true);
 				case 'unblock':        return $this->block(false);
-				case 'hide':           return $this->hide_conversation();
+				case 'hide':           return $this->hide_conversation(true);
+				case 'unhide':         return $this->hide_conversation(false);
 				default:               return $this->error('JAUNTYM_M_ERR_GENERIC', 400);
 			}
 		}
@@ -163,13 +166,18 @@ class ajax_controller
 	 */
 	protected function list_conversations()
 	{
+		// 'hidden' lists the conversations the member has hidden instead, so that they
+		// can always be brought back. 'limit' grows when the member asks for more.
+		$hidden = $this->request->variable('hidden', 0) ? 1 : 0;
+		$limit  = min(self::LIST_MAX, max(self::LIST_STEP, $this->request->variable('limit', self::LIST_STEP)));
+
 		$sql = 'SELECT c.conv_id, c.conv_last_time, c.conv_last_msg_id, cu.cu_unread
 			FROM ' . $this->conv_table . ' c, ' . $this->cu_table . ' cu
 			WHERE cu.user_id = ' . (int) $this->uid . '
-				AND cu.cu_hidden = 0
+				AND cu.cu_hidden = ' . (int) $hidden . '
 				AND c.conv_id = cu.conv_id
-			ORDER BY c.conv_last_time DESC';
-		$result = $this->db->sql_query_limit($sql, 60);
+			ORDER BY c.conv_last_time DESC, c.conv_id DESC';
+		$result = $this->db->sql_query_limit($sql, $limit + 1);
 
 		$rows = [];
 		while ($row = $this->db->sql_fetchrow($result))
@@ -178,9 +186,17 @@ class ajax_controller
 		}
 		$this->db->sql_freeresult($result);
 
+		$has_more = (count($rows) > $limit);
+		if ($has_more)
+		{
+			array_pop($rows);
+		}
+
+		$totals = $this->list_totals();
+
 		if (empty($rows))
 		{
-			return new JsonResponse(['ok' => true, 'conversations' => []]);
+			return new JsonResponse(['ok' => true, 'conversations' => [], 'has_more' => false] + $totals);
 		}
 
 		$sql = 'SELECT conv_id, user_id
@@ -238,7 +254,39 @@ class ajax_controller
 			];
 		}
 
-		return new JsonResponse(['ok' => true, 'conversations' => $out]);
+		return new JsonResponse(['ok' => true, 'conversations' => $out, 'has_more' => $has_more] + $totals);
+	}
+
+	/**
+	 * How many conversations the member has hidden, and how many unread messages the
+	 * visible ones hold. Only conversations whose other member still exists count.
+	 */
+	protected function list_totals()
+	{
+		$totals = ['hidden_count' => 0, 'unread_total' => 0];
+
+		$sql = 'SELECT me.cu_hidden, COUNT(me.conv_id) AS n, SUM(me.cu_unread) AS unread
+			FROM ' . $this->cu_table . ' me, ' . $this->cu_table . ' other, ' . USERS_TABLE . ' u
+			WHERE me.user_id = ' . (int) $this->uid . '
+				AND other.conv_id = me.conv_id
+				AND other.user_id <> me.user_id
+				AND u.user_id = other.user_id
+			GROUP BY me.cu_hidden';
+		$result = $this->db->sql_query($sql);
+		while ($row = $this->db->sql_fetchrow($result))
+		{
+			if ((int) $row['cu_hidden'])
+			{
+				$totals['hidden_count'] = (int) $row['n'];
+			}
+			else
+			{
+				$totals['unread_total'] = (int) $row['unread'];
+			}
+		}
+		$this->db->sql_freeresult($result);
+
+		return $totals;
 	}
 
 	/**
@@ -405,7 +453,16 @@ class ajax_controller
 
 		$uid = $bitfield = '';
 		$flags = 0;
-		$stored = $this->store_text($text, $uid, $bitfield, $flags);
+		$warnings = [];
+		$stored = $this->store_text($text, $uid, $bitfield, $flags, $warnings);
+
+		// The parser refused something in the message (for example a font size above the
+		// board's limit): tell the member instead of storing a message that differs from
+		// what they wrote.
+		if (!empty($warnings))
+		{
+			return new JsonResponse(['ok' => false, 'error' => $this->plain_warnings($warnings)], 400);
+		}
 
 		$now = time();
 
@@ -477,19 +534,29 @@ class ajax_controller
 		}
 
 		$block = $this->block_state($to_user);
-		if ($block['i_blocked'])
-		{
-			return $this->error('JAUNTYM_M_ERR_YOU_BLOCKED', 403);
-		}
 		if ($block['blocked_me'])
 		{
 			return $this->error('JAUNTYM_M_ERR_BLOCKED', 403);
 		}
 
-		$conv_id = $this->find_or_create_direct($to_user);
-		if (!$conv_id)
+		if ($block['i_blocked'])
 		{
-			return $this->error('JAUNTYM_M_ERR_RECIPIENT', 400);
+			// The existing conversation with a member I have blocked can still be opened,
+			// so its "Unblock user" entry stays reachable after the conversation was
+			// hidden. Sending is refused in send_message(), and nothing new is created.
+			$conv_id = ($to_user > 0) ? $this->find_direct($this->direct_key($this->uid, $to_user)) : 0;
+			if (!$conv_id)
+			{
+				return $this->error('JAUNTYM_M_ERR_YOU_BLOCKED', 403);
+			}
+		}
+		else
+		{
+			$conv_id = $this->find_or_create_direct($to_user);
+			if (!$conv_id)
+			{
+				return $this->error('JAUNTYM_M_ERR_RECIPIENT', 400);
+			}
 		}
 
 		$sql = 'UPDATE ' . $this->cu_table . '
@@ -514,8 +581,10 @@ class ajax_controller
 			return new JsonResponse(['ok' => true, 'users' => []]);
 		}
 
+		// Usernames cannot contain characters outside the basic multilingual plane (emoji),
+		// and some databases refuse them in a comparison with the username column.
 		$q = utf8_clean_string($raw);
-		if ($q === '')
+		if ($q === '' || preg_match('/[\x{10000}-\x{10FFFF}]/u', $q))
 		{
 			return new JsonResponse(['ok' => true, 'users' => []]);
 		}
@@ -532,12 +601,13 @@ class ajax_controller
 			$match = "= '" . $this->db->sql_escape($q) . "'";
 		}
 
-		// Exclude anyone in a block relationship with me (either direction).
-		$blocked_ids = $this->all_block_ids();
+		// Exclude members who have blocked me. Members I have blocked stay in the
+		// results, so I can open the conversation again and unblock them.
 		$exclude = ' AND user_id <> ' . (int) $this->uid;
-		if (!empty($blocked_ids))
+		$blocked_by = $this->blocked_by_ids();
+		if (!empty($blocked_by))
 		{
-			$exclude .= ' AND ' . $this->db->sql_in_set('user_id', $blocked_ids, true);
+			$exclude .= ' AND ' . $this->db->sql_in_set('user_id', $blocked_by, true);
 		}
 
 		$sql = 'SELECT user_id, username, user_avatar, user_avatar_type, user_avatar_width, user_avatar_height
@@ -690,18 +760,20 @@ class ajax_controller
 		return new JsonResponse(['ok' => true, 'blocked' => (bool) $on]);
 	}
 
-	protected function hide_conversation()
+	protected function hide_conversation($hide)
 	{
 		$conv_id = $this->request->variable('conv_id', 0);
-		if ($this->is_member($conv_id))
+		if (!$this->is_member($conv_id))
 		{
-			$sql = 'UPDATE ' . $this->cu_table . '
-				SET cu_hidden = 1
-				WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
-			$this->db->sql_query($sql);
+			return $this->error('JAUNTYM_M_ERR_NOT_MEMBER', 403);
 		}
 
-		return new JsonResponse(['ok' => true]);
+		$sql = 'UPDATE ' . $this->cu_table . '
+			SET cu_hidden = ' . ($hide ? 1 : 0) . '
+			WHERE conv_id = ' . (int) $conv_id . ' AND user_id = ' . (int) $this->uid;
+		$this->db->sql_query($sql);
+
+		return new JsonResponse(['ok' => true, 'conv_id' => (int) $conv_id]);
 	}
 
 	/* ----------------------------------------------------------------- *
@@ -985,6 +1057,24 @@ class ajax_controller
 		return $state;
 	}
 
+	/**
+	 * Ids of the members who have blocked the current member.
+	 */
+	protected function blocked_by_ids()
+	{
+		$ids = [];
+		$sql = 'SELECT blocker_id FROM ' . $this->block_table . '
+			WHERE blocked_id = ' . (int) $this->uid;
+		$result = $this->db->sql_query($sql);
+		while ($row = $this->db->sql_fetchrow($result))
+		{
+			$ids[] = (int) $row['blocker_id'];
+		}
+		$this->db->sql_freeresult($result);
+
+		return $ids;
+	}
+
 	protected function all_block_ids()
 	{
 		$ids = [];
@@ -1127,16 +1217,44 @@ class ajax_controller
 		return $conv_id;
 	}
 
-	protected function store_text($text, &$uid, &$bitfield, &$flags)
+	protected function store_text($text, &$uid, &$bitfield, &$flags, &$warnings = [])
 	{
 		$uid = $bitfield = '';
 		$flags = 0;
 		$allow_bbcode  = !empty($this->config['jauntym_msgr_bbcode']);
 		$allow_smilies = !empty($this->config['jauntym_msgr_smilies']);
 
-		generate_text_for_storage($text, $uid, $bitfield, $flags, $allow_bbcode, true, $allow_smilies);
+		// The parser's messages come from the posting language file.
+		$this->language->add_lang('posting');
+
+		// Parsed in a mode of its own: in core's post mode the board's minimum and maximum
+		// characters per post would apply to chat messages, and a message outside them would
+		// come back unparsed. The messenger's own maximum length has already been checked.
+		// The board's other limits for posts (font size, image size, smilies, links) are
+		// kept: the parser reads them from 'max_<mode>_<limit>'. Assigning to the config
+		// object this way only changes the value for this request.
+		foreach (['font_size', 'img_height', 'img_width', 'smilies', 'urls'] as $limit)
+		{
+			$this->config['max_jauntym_msgr_' . $limit] = isset($this->config['max_post_' . $limit]) ? (int) $this->config['max_post_' . $limit] : 0;
+		}
+
+		$warnings = generate_text_for_storage($text, $uid, $bitfield, $flags, $allow_bbcode, true, $allow_smilies, true, true, true, true, 'jauntym_msgr');
 
 		return $text;
+	}
+
+	/**
+	 * The parser's warnings as one line of plain text for the member.
+	 */
+	protected function plain_warnings(array $warnings)
+	{
+		$lines = [];
+		foreach ($warnings as $warning)
+		{
+			$lines[] = trim(html_entity_decode(strip_tags(str_replace(['<br />', '<br>'], ' ', $warning)), ENT_QUOTES, 'UTF-8'));
+		}
+
+		return implode(' ', array_filter($lines));
 	}
 
 	protected function render_text($row)

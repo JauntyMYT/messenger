@@ -45,6 +45,11 @@ $lang = array_merge($lang, [
 	'JAUNTYM_M_HIDE_CONV'               => 'Hide conversation',
 	'JAUNTYM_M_CONFIRM_BLOCK'           => 'Block this member? You will no longer be able to message each other.',
 	'JAUNTYM_M_YOU'                     => 'You:',
+	'JAUNTYM_M_BACK'                    => 'Back to conversations',
+	'JAUNTYM_M_BACK_TO_LIST'            => '« Back to conversations',
+	'JAUNTYM_M_HIDDEN_CONVERSATIONS'    => 'Hidden conversations (%d)',
+	'JAUNTYM_M_NO_HIDDEN_CONVERSATIONS' => 'You have no hidden conversations.',
+	'JAUNTYM_M_MORE_CONVERSATIONS'      => 'Show more conversations',
 	'JAUNTYM_M_BADGE_MAX'               => '99+',
 
 	// AJAX / error strings

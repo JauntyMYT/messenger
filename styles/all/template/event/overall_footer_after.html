@@ -1,4 +1,4 @@
-{% if S_JAUNTYM_MESSENGER %}
+{% if S_JAUNTYM_MESSENGER and not S_JAUNTYM_M_FULL_PAGE %}
 {% INCLUDECSS '@jauntym_messenger/footer_bubble.css' %}
 {% INCLUDEJS '@jauntym_messenger/footer_bubble.js' %}
 <button type="button" class="jauntymfab" id="jauntymfab" aria-label="{{ lang('JAUNTYM_MESSENGER') }}">

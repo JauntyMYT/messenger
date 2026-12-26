@@ -36,3 +36,5 @@
 .jauntymdm-btn:hover{background:#43399f;}
 .jauntym-nav-badge{background:#e24b4a;color:#fff;border-radius:9px;font-size:11px;padding:0 6px;margin-left:4px;}
 @media (max-width:520px){.jauntymbd{right:4vw;width:92vw;}}
+.jauntymbd-bub img{max-width:100%;height:auto;}
+.jauntymbd-back{position:sticky;top:0;z-index:2;}

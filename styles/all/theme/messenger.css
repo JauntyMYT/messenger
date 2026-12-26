@@ -53,8 +53,16 @@
 .jauntym-mess .jauntym-sendbtn:disabled{opacity:.45;cursor:default;}
 .jauntym-mess .jauntym-empty{flex:1;display:flex;align-items:center;justify-content:center;color:#999;font-size:14px;text-align:center;padding:24px;}
 .jauntym-mess .jauntym-hidden{display:none !important;}
+.jauntym-mess .jauntym-listbtn{display:block;width:100%;border:none;border-top:1px solid rgba(0,0,0,.06);background:transparent;padding:10px 14px;font-size:12.5px;color:#534AB7;font-weight:600;text-align:left;cursor:pointer;}
+.jauntym-mess .jauntym-listbtn:hover{background:#f0eef8;}
+.jauntym-mess .jauntym-back{display:none;}
+@media (hover:none){
+	.jauntym-mess .jauntym-del{opacity:.7;}
+}
 @media (max-width:620px){
+	.jauntym-mess .jauntym-back{display:block;}
 	.jauntym-mess .jauntym-side{width:100%;min-width:0;}
 	.jauntym-mess.jauntym-show-thread .jauntym-side{display:none;}
 	.jauntym-mess:not(.jauntym-show-thread) .jauntym-main{display:none;}
 }
+.jauntym-mess .jauntym-bub img{max-width:100%;height:auto;}

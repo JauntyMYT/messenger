@@ -18,7 +18,8 @@
 		people:lng('people'), typing:lng('typing'), menu:lng('menu'),
 		block:lng('block'), unblock:lng('unblock'), hide:lng('hide'),
 		cdel:lng('cdel'), cblock:lng('cblock'), del:lng('del'),
-		you:lng('you'), generic:lng('generic')
+		you:lng('you'), generic:lng('generic'), back:lng('back'),
+		hidden:lng('hidden'), nohidden:lng('nohidden'), backlist:lng('backlist'), more:lng('more'), max:lng('max')
 	};
 
 	var convListEl = document.getElementById('jauntym-convlist');
@@ -38,6 +39,8 @@
 	   to the latest one is used. */
 	var listSeq = 0, pollSeq = 0, searchSeq = 0;
 	var sending = false, loadingOlder = false;
+	/* the list shows either the member's conversations or the ones they have hidden */
+	var LIST_STEP = 60, listLimit = LIST_STEP, showHidden = false, listMore = false, hiddenCount = 0;
 
 	/* safe in element content and in quoted attributes */
 	function esc(s){ var d=document.createElement('div'); d.textContent=(s==null?'':s); return d.innerHTML.replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
@@ -52,7 +55,7 @@
 	}
 
 	/* actions that change state: always POST, always with the CSRF token */
-	var WRITE={send:1,start:1,typing:1,read:1,delete_message:1,block:1,unblock:1,hide:1};
+	var WRITE={send:1,start:1,typing:1,read:1,delete_message:1,block:1,unblock:1,hide:1,unhide:1};
 
 	function api(action, params, method){
 		params=params||{};
@@ -68,16 +71,36 @@
 
 	/* conversation list */
 	function loadConversations(){
-		var seq=++listSeq;
-		api('conversations').then(function(res){ if(!res||!res.ok||seq!==listSeq){return;} allConvs=res.conversations||[]; renderConvList(filterConvs()); });
+		var seq=++listSeq, hidden=showHidden;
+		var params={limit:listLimit}; if(hidden){ params.hidden=1; }
+		api('conversations',params).then(function(res){
+			if(!res||!res.ok||seq!==listSeq||hidden!==showHidden){return;}
+			allConvs=res.conversations||[]; listMore=!!res.has_more; hiddenCount=res.hidden_count||0;
+			setBadges(res.unread_total||0);
+			/* nothing left to restore: go back to the conversations */
+			if(showHidden && !hiddenCount){ setListView(false); return; }
+			renderConvList(filterConvs());
+		});
+	}
+	/* keep the unread badges in the navigation bar and on the dock button up to date */
+	function setBadges(n){
+		var els=document.querySelectorAll('.jauntym-nav-badge, #jauntymfab-badge');
+		for(var i=0;i<els.length;i++){ els[i].textContent=(n>99 && LANG.max)?LANG.max:n; els[i].style.display=n>0?'':'none'; }
+	}
+	function setListView(hidden){
+		showHidden=hidden; listLimit=LIST_STEP; allConvs=[]; listMore=false;
+		convListEl.innerHTML=''; loadConversations();
 	}
 	function filterConvs(){
 		var v=(document.getElementById('jauntym-search-conv').value||'').toLowerCase();
 		return v ? allConvs.filter(function(c){ return c.name.toLowerCase().indexOf(v)!==-1; }) : allConvs;
 	}
+	function listButton(act, label){
+		return '<button type="button" class="jauntym-listbtn" data-list="'+act+'">'+esc(label)+'</button>';
+	}
 	function renderConvList(list){
-		if(!list.length){ convListEl.innerHTML='<div class="jauntym-empty" style="height:auto;padding:30px 18px">'+esc(LANG.none)+'</div>'; return; }
-		var html='';
+		var html=showHidden ? listButton('back',LANG.backlist) : '';
+		if(!list.length){ html+='<div class="jauntym-empty" style="height:auto;padding:30px 18px">'+esc(showHidden?LANG.nohidden:LANG.none)+'</div>'; }
 		for (var i=0;i<list.length;i++){
 			var c=list[i];
 			var snip=(c.snippet_mine?'<span style="color:#999">'+esc(LANG.you)+' </span>':'')+esc(c.snippet);
@@ -87,9 +110,32 @@
 				+'<div class="jauntym-snippet">'+snip+'</div></div>'
 				+(c.unread>0?'<span class="jauntym-badge">'+c.unread+'</span>':'')+'</div>';
 		}
+		if(listMore){ html+=listButton('more',LANG.more); }
+		/* hidden conversations can always be brought back from here */
+		if(!showHidden && hiddenCount>0){ html+=listButton('hidden',LANG.hidden.replace('%d',hiddenCount)); }
 		convListEl.innerHTML=html;
-		var nodes=convListEl.querySelectorAll('.jauntym-conv');
-		for (var n=0;n<nodes.length;n++){ nodes[n].addEventListener('click', function(){ openConversation(parseInt(this.getAttribute('data-conv'),10)); }); }
+	}
+	/* one delegated handler for the rows and buttons of the list */
+	convListEl.addEventListener('click', function(e){
+		var t=e.target; if(!t.closest){ return; }
+		var btn=t.closest('.jauntym-listbtn');
+		if(btn){
+			var act=btn.getAttribute('data-list');
+			if(act==='more'){ listLimit+=LIST_STEP; loadConversations(); }
+			else { setListView(act==='hidden'); }
+			return;
+		}
+		var row=t.closest('.jauntym-conv'); if(!row){ return; }
+		var convId=parseInt(row.getAttribute('data-conv'),10);
+		if(showHidden){ restoreConversation(convId); } else { openConversation(convId); }
+	});
+	/* bring a hidden conversation back into the list and open it */
+	function restoreConversation(convId){
+		api('unhide',{conv_id:convId}).then(function(res){
+			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
+			showHidden=false; listLimit=LIST_STEP;
+			openConversation(convId); loadConversations();
+		});
 	}
 
 	/* open thread */
@@ -108,7 +154,8 @@
 	}
 	function closePane(){
 		paneEl.classList.add('jauntym-hidden'); placeEl.classList.remove('jauntym-hidden'); root.classList.remove('jauntym-show-thread');
-		current.convId=0; current.partner=null;
+		current.convId=0; current.partner=null; current.pendingUser=0;
+		headEl.innerHTML=''; threadEl.innerHTML='';
 	}
 	function fetchMessages(before, scrollBottom){
 		var convId=current.convId;
@@ -148,11 +195,19 @@
 		if(current.typing){ sub='<span class="jauntym-hsub typing">'+esc(LANG.typing)+'</span>'; }
 		else if(p.online){ sub='<span class="jauntym-hsub"><span class="jauntym-dot on"></span>'+esc(LANG.online)+'</span>'; }
 		else { sub='<span class="jauntym-hsub"><span class="jauntym-dot"></span>'+esc(p.last_seen||'')+'</span>'; }
-		headEl.innerHTML=avatar(p.avatar,p.name,false)
+		headEl.innerHTML=backButton()+avatar(p.avatar,p.name,false)
 			+'<div style="flex:1;min-width:0"><div class="jauntym-hname">'+esc(p.name)+'</div>'+sub+'</div>'
 			+'<button type="button" class="jauntym-kebab" id="jauntym-kebab" aria-label="'+esc(LANG.menu)+'"><i class="icon fa-ellipsis-v" aria-hidden="true"></i></button>';
 		var kb=document.getElementById('jauntym-kebab'); if(kb){ kb.addEventListener('click', toggleMenu); }
+		bindBack();
 		if(menuOpen){ openMenu(); }
+	}
+	/* On narrow screens the list is hidden while the pane is open: this goes back to it. */
+	function backButton(){
+		return '<button type="button" class="jauntym-kebab jauntym-back" id="jauntym-back" aria-label="'+esc(LANG.back)+'"><i class="icon fa-chevron-left" aria-hidden="true"></i></button>';
+	}
+	function bindBack(){
+		var bk=document.getElementById('jauntym-back'); if(bk){ bk.addEventListener('click', function(){ closePane(); highlightActive(); }); }
 	}
 
 	function toggleMenu(e){
@@ -196,6 +251,12 @@
 		var del=(m.mine && !m.deleted)?'<button type="button" class="jauntym-del" data-del="'+m.msg_id+'" title="'+esc(LANG.del)+'"><i class="icon fa-trash-o" aria-hidden="true"></i></button>':'';
 		return '<div class="jauntym-line '+(m.mine?'me':'them')+'" data-mid="'+m.msg_id+'">'+del+'<div class="jauntym-bub">'+m.html+'</div></div>';
 	}
+	/* An image that finishes loading makes the thread taller. If the member was at the newest
+	   message, stay there ('load' does not bubble, so it is caught on the way down). */
+	var pinned=true;
+	threadEl.addEventListener('scroll', function(){ pinned=(threadEl.scrollHeight-threadEl.scrollTop-threadEl.clientHeight)<60; });
+	threadEl.addEventListener('load', function(){ if(pinned && current.convId){ threadEl.scrollTop=threadEl.scrollHeight; } }, true);
+
 	/* one delegated handler, so lines added or replaced later need no binding */
 	threadEl.addEventListener('click', function(e){
 		var t=e.target;
@@ -343,7 +404,7 @@
 		var q=document.createElement('input');
 		q.type='text'; q.id='jauntym-userq'; q.placeholder=LANG.people;
 		q.style.cssText='flex:1;padding:8px 12px;border:1px solid rgba(0,0,0,.15);border-radius:8px;outline:none;font-size:14px';
-		headEl.innerHTML=''; headEl.appendChild(q);
+		headEl.innerHTML=backButton(); headEl.appendChild(q); bindBack();
 		threadEl.innerHTML='<div id="jauntym-results" style="display:flex;flex-direction:column;gap:2px"></div>';
 		q.focus();
 		var t; q.addEventListener('input', function(){ clearTimeout(t); var v=this.value; t=setTimeout(function(){ searchUsers(v); },220); });
@@ -367,6 +428,8 @@
 	function pickUser(uid){
 		api('start',{user_id:uid}).then(function(res){
 			if(!res||!res.ok){ alert(res&&res.error?res.error:LANG.generic); return; }
+			/* starting a conversation brings it back if it was hidden */
+			showHidden=false; listLimit=LIST_STEP;
 			loadConversations(); openConversation(res.conv_id); inputEl.focus();
 		});
 	}
@@ -374,6 +437,8 @@
 	function autoGrow(){ if(!inputEl){return;} inputEl.style.height='auto'; inputEl.style.height=Math.min(inputEl.scrollHeight,120)+'px'; }
 
 	function poll(){
+		/* a tab in the background does not poll; it catches up when it is shown again */
+		if(document.visibilityState==='hidden'){ return; }
 		if(current.convId){
 			var seq=++pollSeq;
 			/* 'from' is the oldest message on screen, so the answer can name older ones deleted since */
@@ -395,12 +460,14 @@
 	var _newBtn=document.getElementById('jauntym-new'); if(_newBtn){_newBtn.addEventListener('click', startNew);}
 	if(sendBtn){sendBtn.addEventListener('click', send);}
 	if(inputEl){inputEl.addEventListener('input', function(){ autoGrow(); pingTyping(); });}
-	if(inputEl){inputEl.addEventListener('keydown', function(e){ if(e.key==='Enter' && !e.shiftKey){ e.preventDefault(); send(); } });}
+	/* Enter sends, but not while an input method is still composing the text */
+	if(inputEl){inputEl.addEventListener('keydown', function(e){ if(e.key==='Enter' && !e.shiftKey && !e.isComposing && e.keyCode!==229){ e.preventDefault(); send(); } });}
 	document.getElementById('jauntym-search-conv').addEventListener('input', function(){ renderConvList(filterConvs()); });
 
 	loadConversations();
 	setInterval(poll, POLL);
 	window.addEventListener('focus', poll);
+	document.addEventListener('visibilitychange', poll);
 	var deep=location.search.match(/[?&]c=(\d+)/);
 	if(deep){ openConversation(parseInt(deep[1],10)); }
 })();

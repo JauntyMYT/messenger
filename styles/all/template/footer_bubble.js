@@ -36,7 +36,7 @@
 		return '<span class="jauntymbd-av" style="background:hsl('+h+',42%,55%)">'+esc(initials(name))+'</span>';
 	}
 	/* actions that change state: always POST, always with the CSRF token */
-	var WRITE={send:1,start:1,typing:1,read:1,delete_message:1,block:1,unblock:1,hide:1};
+	var WRITE={send:1,start:1,typing:1,read:1,delete_message:1,block:1,unblock:1,hide:1,unhide:1};
 
 	function api(action,params,method){
 		params=params||{};
@@ -49,18 +49,25 @@
 		else{var b=[];for(var p in params){if(params.hasOwnProperty(p)){b.push(encodeURIComponent(p)+'='+encodeURIComponent(params[p]));}}o.body=b.join('&');o.headers['Content-Type']='application/x-www-form-urlencoded';}
 		return fetch(url,o).then(function(r){return r.json();}).catch(function(){return null;});
 	}
+	/* the unread badges on the dock button and in the navigation bar */
 	function setBadge(n){
-		if(!fabBadge){return;}
-		if(n>0){fabBadge.textContent=n>99?LMAX:n;fabBadge.style.display='';}
-		else{fabBadge.style.display='none';}
+		var els=document.querySelectorAll('.jauntym-nav-badge, #jauntymfab-badge');
+		for(var i=0;i<els.length;i++){els[i].textContent=(n>99&&LMAX)?LMAX:n;els[i].style.display=n>0?'':'none';}
 	}
+
+	/* An image that finishes loading makes the thread taller. If the member was at the newest
+	   message, stay there ('load' does not bubble, so it is caught on the way down). */
+	var pinned=true;
+	body.addEventListener('scroll',function(){pinned=(body.scrollHeight-body.scrollTop-body.clientHeight)<40;});
+	body.addEventListener('load',function(){if(pinned&&view==='thread'){body.scrollTop=body.scrollHeight;}},true);
 
 	function showList(){
 		view='list';convId=0;shown=0;
 		if(compose){compose.style.display='none';}
 		if(newRow){newRow.style.display='';}
 		api('conversations').then(function(res){
-			if(!res||!res.ok||view!=='list'){return;}
+			/* an answer that arrives after the dock was closed is dropped */
+			if(!open||!res||!res.ok||view!=='list'){return;}
 			var total=0,html='';
 			for(var i=0;i<res.conversations.length;i++){
 				var c=res.conversations[i];total+=c.unread;
@@ -73,7 +80,7 @@
 					+'</div>';
 			}
 			body.innerHTML=html||'<div class="jauntymbd-empty">'+esc(LNONE)+'</div>';
-			setBadge(total);
+			setBadge(typeof res.unread_total==='number'?res.unread_total:total);
 			var items=body.querySelectorAll('[data-conv]');
 			for(var n=0;n<items.length;n++){items[n].addEventListener('click',function(){showThread(parseInt(this.getAttribute('data-conv'),10));});}
 		});
@@ -84,7 +91,7 @@
 		if(newRow){newRow.style.display='none';}
 		var seq=++threadSeq;
 		api('messages',{conv_id:id}).then(function(res){
-			if(!res||!res.ok||view!=='thread'||convId!==id||seq!==threadSeq){return;}
+			if(!open||!res||!res.ok||view!=='thread'||convId!==id||seq!==threadSeq){return;}
 			/* a refresh of the thread already on screen keeps the member's place unless they are at the end */
 			var old=body.querySelector('.jauntymbd-thread');
 			var stay=(shown===id&&old&&(body.scrollHeight-body.scrollTop-body.clientHeight)>40)?body.scrollTop:-1;
@@ -125,7 +132,7 @@
 			/* remove what was sent, keeping anything typed after it */
 			input.value=(input.value.indexOf(t)===0)?input.value.slice(t.length).replace(/^\s+/,''):'';
 			/* redraw only if that conversation is still the one on screen */
-			if(view==='thread'&&convId===id){shown=0;showThread(id);}
+			if(open&&view==='thread'&&convId===id){shown=0;showThread(id);}
 		});
 	}
 
@@ -134,7 +141,7 @@
 		if(compose){compose.style.display='none';}
 		var seq=++searchSeq;
 		api('search_users',{q:q}).then(function(res){
-			if(!res||!res.ok||view!=='search'||seq!==searchSeq){return;}
+			if(!open||!res||!res.ok||view!=='search'||seq!==searchSeq){return;}
 			var html='';
 			for(var i=0;i<res.users.length;i++){
 				var u=res.users[i];
@@ -158,7 +165,8 @@
 	}
 
 	function tick(){
-		if(!open){return;}
+		/* a closed dock or a tab in the background does not poll */
+		if(!open||document.visibilityState==='hidden'){return;}
 		if(view==='list'){showList();}
 		else if(view==='thread'&&convId){showThread(convId);}
 	}
@@ -180,7 +188,8 @@
 	});
 	document.getElementById('jauntymbd-close').addEventListener('click',closeDock);
 	if(sendBtn){sendBtn.addEventListener('click',send);}
-	if(input){input.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();send();}});}
+	/* Enter sends, but not while an input method is still composing the text */
+	if(input){input.addEventListener('keydown',function(e){if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send();}});}
 	if(userq){
 		var t;
 		userq.addEventListener('input',function(){
@@ -191,7 +200,8 @@
 			},220);
 		});
 	}
-	window.addEventListener('focus',function(){if(open){tick();}});
+	window.addEventListener('focus',tick);
+	document.addEventListener('visibilitychange',tick);
 
 	/* hover "Message" button on usernames */
 	if(CANDM){

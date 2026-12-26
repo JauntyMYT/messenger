@@ -75,6 +75,9 @@ class main_controller
 			'JAUNTYM_MINSEARCH'   => max(1, (int) $this->config['jauntym_msgr_minsearch']),
 			'JAUNTYM_TYPING_ON'   => !empty($this->config['jauntym_msgr_typing']) ? 1 : 0,
 			'S_JAUNTYM_CAN_DM'    => (bool) $this->auth->acl_get('u_jauntym_dm'),
+			// The floating dock is left out on the messenger page itself, where it would
+			// only cover part of the page (on a phone, the send button).
+			'S_JAUNTYM_M_FULL_PAGE' => true,
 		]);
 
 		return $this->helper->render('messenger_body.html', $this->language->lang('JAUNTYM_MESSENGER_TITLE'));

@@ -4,6 +4,46 @@ All notable changes to JauntyM Messenger are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.3.10
+
+### Fixed
+- A member who blocked someone and then hid that conversation had no way left to unblock
+  them. The existing conversation with a blocked member can now always be opened again:
+  the member search keeps members you have blocked (it still leaves out members who have
+  blocked you), and "New message" or the "Message" button on a username opens the existing
+  conversation, where "Unblock user" is. Sending stays refused while the block stands, and
+  no new conversation is created with a blocked member.
+- Hidden conversations can always be brought back: the conversation list shows a
+  "Hidden conversations" entry when there are any, and choosing one restores and opens it.
+  This also works for members who cannot start conversations.
+- Messages are parsed in a mode of their own, so the board's minimum and maximum
+  "characters per post" no longer apply to chat messages. Previously a message shorter than
+  the minimum was stored unparsed (no smilies, BBCode or links), and on some databases a
+  message consisting of an emoji could not be sent. The board's other limits for posts
+  (font size, image size, smilies, links) still apply, and the parser's message is shown
+  to the member instead of being ignored.
+- An answer that arrives after the floating dock was closed is ignored, so a conversation
+  is no longer marked read behind a closed dock.
+- On narrow screens the header of an open conversation, and of "New message", has a back
+  button to the conversation list.
+- The conversation list is no longer cut off at 60 conversations: "Show more
+  conversations" loads the next ones.
+- The unread badges in the navigation bar and on the dock button update while the page is
+  open, instead of only after a reload.
+- Enter no longer sends a message while an input method is still composing text.
+- Member search ignores text containing emoji instead of passing it to the database.
+- Images in a message stay inside the message bubble, and the thread stays at the newest
+  message when an image finishes loading.
+- In the floating dock the row with the back arrow stays at the top of a conversation
+  instead of scrolling away with the messages.
+- The floating dock is no longer shown on the messenger page itself, where its button
+  covered the send button on narrow screens.
+
+### Changed
+- A tab in the background no longer polls; it catches up when it is shown again.
+- New `unhide` action (POST, with the same token check as every other write).
+- `hide` now reports an error for a conversation the member is not part of.
+
 ## 1.3.9
 
 ### Fixed
